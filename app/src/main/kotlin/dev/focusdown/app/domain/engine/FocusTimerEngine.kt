@@ -409,6 +409,6 @@ class FocusTimerEngine(
 
     companion object {
         const val DEFAULT_GRACE_PERIOD_SECONDS = 10
-        const val DEFAULT_STARTUP_GRACE_PERIOD_SECONDS = 5
+        const val DEFAULT_STARTUP_GRACE_PERIOD_SECONDS = 4
     }
 }
