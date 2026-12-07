@@ -12,23 +12,17 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlin.math.sqrt
 
 /**
- * Wraps the device accelerometer, and the proximity sensor if there is one, in a cold [Flow]
- * of [OrientationState].
+ * Gyroscope-driven lift detection (no proximity sensor).
  *
- * Registration happens lazily inside [callbackFlow] and is torn down in [awaitClose],
- * so the sensor is only ever listening while something is actually collecting —
- * i.e. while a focus run is active.
- *
- * Unlike a single-threshold check, this applies hysteresis: one threshold to *enter*
- * FACE_DOWN and a separate, looser one to *exit* it. A single cutoff flickers when the
- * phone is resting near-flat and noise pushes the Z-axis reading back and forth across
- * the boundary; two thresholds with a gap between them give the boundary "friction".
- *
- * Tilt alone can be fooled: lifted off the table and held upside down above your face, the
- * phone still reads as face down. So on phones with a proximity sensor, face down also needs
- * the screen to be covered, as it is when lying on a table. Without one, tilt decides alone.
+ * - **Lift** = significant rotation only: angular speed above [LIFT_SPEED_RAD_S], or enough
+ *   accumulated rotation ([LIFT_ANGLE_RAD], about 45 degrees) before the phone goes still.
+ *   Small bed/mattress wobble never reaches either.
+ * - **Face down** = the phone is still (gyro quiet for [QUIET_NANOS]) while the accelerometer
+ *   says the screen points down. A gyroscope measures rotation, not which way is down, so the
+ *   accelerometer is used for that one fact only and never to detect a lift.
  */
 class OrientationSensorSource(
     context: Context,
@@ -37,72 +31,85 @@ class OrientationSensorSource(
         .getSystemService(Context.SENSOR_SERVICE) as SensorManager
 
     fun observe(): Flow<OrientationState> = callbackFlow {
-        val sensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        if (sensor == null) {
-            close(IllegalStateException("Device has no accelerometer"))
+        val gyro = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val accel = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (gyro == null || accel == null) {
+            close(IllegalStateException("Device needs a gyroscope and an accelerometer"))
             return@callbackFlow
         }
 
-        val proximity = sensorManager.getDefaultSensor(Sensor.TYPE_PROXIMITY)
-
-        // Both listeners run on the main thread, so these are never touched at the same time.
-        var tiltedDown = false
-        // Until the proximity sensor's first reading, the screen counts as uncovered.
-        var covered = false
+        // Both listeners run on the main thread.
+        var screenDown = false
         var lastState = OrientationState.FACE_UP
+        var lastGyroNanos = 0L
+        var quietSinceNanos = 0L
+        var angleAcc = 0f
 
-        fun publish() {
-            val faceDown = tiltedDown && (proximity == null || covered)
-            val nextState = if (faceDown) OrientationState.FACE_DOWN else OrientationState.FACE_UP
-            if (nextState != lastState) {
-                lastState = nextState
-                trySend(nextState)
+        fun emit(state: OrientationState) {
+            if (state != lastState) {
+                lastState = state
+                trySend(state)
             }
         }
 
-        val tiltListener = object : SensorEventListener {
+        val gyroListener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val zAxis = event.values[2]
-                tiltedDown = when {
-                    zAxis < ENTER_FACE_DOWN_THRESHOLD -> true
-                    zAxis > EXIT_FACE_DOWN_THRESHOLD -> false
-                    else -> tiltedDown // Inside the dead zone: hold the previous reading.
+                val now = event.timestamp
+                val dt = if (lastGyroNanos == 0L) 0f else (now - lastGyroNanos) / 1e9f
+                lastGyroNanos = now
+                val (x, y, z) = event.values
+                val speed = sqrt(x * x + y * y + z * z) // rad/s
+
+                if (speed < QUIET_SPEED_RAD_S) {
+                    if (quietSinceNanos == 0L) quietSinceNanos = now
+                } else {
+                    quietSinceNanos = 0L
                 }
-                publish()
+                val quietLongEnough = quietSinceNanos != 0L && now - quietSinceNanos >= QUIET_NANOS
+
+                if (lastState == OrientationState.FACE_DOWN) {
+                    angleAcc += speed * dt
+                    if (speed > LIFT_SPEED_RAD_S || angleAcc > LIFT_ANGLE_RAD) {
+                        angleAcc = 0f
+                        emit(OrientationState.FACE_UP)
+                    } else if (quietLongEnough) {
+                        angleAcc = 0f // settled again: tiny drifts never add up
+                    }
+                } else if (screenDown && quietLongEnough) {
+                    angleAcc = 0f
+                    emit(OrientationState.FACE_DOWN)
+                }
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-        val proximityListener = object : SensorEventListener {
+        val accelListener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                // Most proximity sensors only report "near" (below their range) or "far".
-                covered = event.values[0] < event.sensor.maximumRange.coerceAtMost(MAX_NEAR_CM)
-                publish()
+                // Used only to know the screen points down; never to decide a lift.
+                screenDown = event.values[2] < SCREEN_DOWN_Z
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
         }
 
-        sensorManager.registerListener(tiltListener, sensor, SensorManager.SENSOR_DELAY_UI)
-        if (proximity != null) {
-            sensorManager.registerListener(proximityListener, proximity, SensorManager.SENSOR_DELAY_UI)
-        }
+        sensorManager.registerListener(gyroListener, gyro, SensorManager.SENSOR_DELAY_GAME)
+        sensorManager.registerListener(accelListener, accel, SensorManager.SENSOR_DELAY_UI)
         trySend(lastState)
 
         awaitClose {
-            sensorManager.unregisterListener(tiltListener)
-            sensorManager.unregisterListener(proximityListener)
+            sensorManager.unregisterListener(gyroListener)
+            sensorManager.unregisterListener(accelListener)
         }
     }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
 
     private companion object {
-        // m/s^2 on the Z-axis. A resting phone reads close to -9.8 face down, +9.8 face up.
-        const val ENTER_FACE_DOWN_THRESHOLD = -8.5f
-        const val EXIT_FACE_DOWN_THRESHOLD = -6.5f
-        // Some proximity sensors report a long range; anything this close is "covered".
-        const val MAX_NEAR_CM = 5f
+        const val LIFT_SPEED_RAD_S = 1.5f   // a deliberate pick-up; mattress wobble is well below
+        const val LIFT_ANGLE_RAD = 0.8f     // ~45 degrees of accumulated rotation (slow lift)
+        const val QUIET_SPEED_RAD_S = 0.25f // below this the phone counts as still
+        const val QUIET_NANOS = 500_000_000L
+        const val SCREEN_DOWN_Z = -8.0f     // m/s^2; resting face down reads about -9.8
     }
 }
