@@ -31,6 +31,10 @@ interface SessionDao {
     @Query("UPDATE sessions SET categoryId = :categoryId WHERE id = :sessionId")
     suspend fun updateCategory(sessionId: Long, categoryId: String)
 
+    /** Edits a finished session's focused time and pickup count. */
+    @Query("UPDATE sessions SET focusedSeconds = :seconds, pickupCount = :pickups WHERE id = :sessionId")
+    suspend fun updateFocusAndPickups(sessionId: Long, seconds: Long, pickups: Int)
+
     @Query("UPDATE sessions SET notes = :notes WHERE id = :sessionId")
     suspend fun updateNotes(sessionId: Long, notes: String)
 
