@@ -493,6 +493,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         categoryEdit = viewModelScope.launch { repository.updateSessionCategory(completedSessionId(), category) }
     }
 
+    private var focusEdit: Job? = null
+
+    /** Saves an edited focused time (seconds) and pickup count for the session just completed. */
+    fun updateCompletedSessionFocus(seconds: Long, pickups: Int) {
+        focusEdit?.cancel()
+        focusEdit = viewModelScope.launch { repository.updateSessionFocus(completedSessionId(), seconds, pickups) }
+    }
+
     /** Saves optional notes against the session just shown in the completion dialog, the same way. */
     fun updateCompletedSessionNotes(notes: String) {
         notesEdit?.cancel()

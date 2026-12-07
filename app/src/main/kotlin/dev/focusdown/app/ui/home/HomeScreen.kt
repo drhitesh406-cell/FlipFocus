@@ -182,6 +182,7 @@ fun HomeRoute(
         isPractice = isPractice,
         onCompletedCategoryChanged = viewModel::updateCompletedSessionCategory,
         onCompletedNotesChanged = viewModel::updateCompletedSessionNotes,
+        onCompletedFocusChanged = viewModel::updateCompletedSessionFocus,
         todayGoal = todayGoal,
         goalReached = goalReached,
         milestonesReached = milestonesReached,
@@ -276,6 +277,7 @@ private fun HomeScreen(
     isPractice: Boolean,
     onCompletedCategoryChanged: (SessionCategory) -> Unit,
     onCompletedNotesChanged: (String) -> Unit,
+    onCompletedFocusChanged: (Long, Int) -> Unit,
     todayGoal: GoalProgress?,
     goalReached: Boolean,
     milestonesReached: List<Milestone>,
@@ -403,6 +405,7 @@ private fun HomeScreen(
                     categories = categories,
                     onCategorySelected = onCompletedCategoryChanged,
                     onNotesChanged = onCompletedNotesChanged,
+                    onFocusChanged = onCompletedFocusChanged,
                     onDismiss = onDismissResult,
                     goalReached = goalReached,
                     milestones = milestonesReached,
@@ -1315,7 +1318,8 @@ private fun SessionContent(
             ) {
                 val isPaused = state is SessionUiState.Paused
                 // No pause mode leaves the button out; Give up / End then fills the row.
-                if (onPause != null) Box(
+                // Paused always shows Resume (e.g. after a call), even in No pause mode.
+                if (onPause != null || isPaused) Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(56.dp),
@@ -1328,7 +1332,7 @@ private fun SessionContent(
                         },
                     ) {
                         Button(
-                            onClick = if (isPaused) onResume else onPause,
+                            onClick = if (isPaused) onResume else onPause ?: {},
                             modifier = Modifier.fillMaxSize(),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -1503,6 +1507,7 @@ private fun SessionCompleteDialog(
     categories: List<SessionCategory>,
     onCategorySelected: (SessionCategory) -> Unit,
     onNotesChanged: (String) -> Unit,
+    onFocusChanged: (Long, Int) -> Unit,
     onDismiss: () -> Unit,
     /** This session took the day past its goal. */
     goalReached: Boolean = false,
@@ -1511,6 +1516,15 @@ private fun SessionCompleteDialog(
 ) {
     var selectedCategory by remember(key) { mutableStateOf(initialCategory) }
     var notes by remember(key) { mutableStateOf("") }
+    var minutesText by remember(key) { mutableStateOf((focusedSeconds / 60).toString()) }
+    var pickupsText by remember(key) { mutableStateOf(pickupCount.toString()) }
+    fun pushFocus() {
+        val m = minutesText.toLongOrNull() ?: return
+        val p = pickupsText.toIntOrNull() ?: return
+        // Untouched minutes keep their exact seconds.
+        val secs = if (m == focusedSeconds / 60) focusedSeconds else m * 60
+        onFocusChanged(secs, p)
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(28.dp), tonalElevation = 6.dp) {
@@ -1535,12 +1549,38 @@ private fun SessionCompleteDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
-                    StatBlock(value = formatDurationLong(focusedSeconds), label = stringResource(R.string.focused))
-                    StatBlock(
-                        value = "$pickupCount",
-                        label = pluralStringResource(R.plurals.pickups_label, pickupCount),
-                    )
                     StatBlock(value = selectedCategory.displayLabel(), label = stringResource(R.string.category))
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedTextField(
+                        value = minutesText,
+                        onValueChange = { v ->
+                            minutesText = v.filter(Char::isDigit).take(4)
+                            pushFocus()
+                        },
+                        label = { Text(stringResource(R.string.focused)) },
+                        suffix = { Text("min") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = pickupsText,
+                        onValueChange = { v ->
+                            pickupsText = v.filter(Char::isDigit).take(3)
+                            pushFocus()
+                        },
+                        label = { Text(pluralStringResource(R.plurals.pickups_label, pickupsText.toIntOrNull() ?: 0)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
