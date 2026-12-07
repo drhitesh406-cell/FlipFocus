@@ -396,7 +396,9 @@ class FocusForegroundService : LifecycleService() {
             AudioManager.MODE_RINGTONE -> if (engine.phase.value is TimerPhase.GracePeriod) pauseForCall()
             else -> if (pausedForCall) {
                 pausedForCall = false
-                if (engine.phase.value is TimerPhase.Paused) engine.resume()
+                // Pause allowed: stay frozen, the Resume button (screen + notification) restarts it.
+                // No pause mode: carry on by itself; the phone gets the usual few seconds to go face down.
+                if (engine.phase.value is TimerPhase.Paused && !engine.pauseAllowed.value) engine.resume()
             }
         }
     }
