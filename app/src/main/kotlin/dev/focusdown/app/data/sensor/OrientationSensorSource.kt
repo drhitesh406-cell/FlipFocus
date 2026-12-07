@@ -18,7 +18,7 @@ import kotlin.math.sqrt
  * Gyroscope-driven lift detection (no proximity sensor).
  *
  * - **Lift** = significant rotation only: angular speed above [LIFT_SPEED_RAD_S], or enough
- *   accumulated rotation ([LIFT_ANGLE_RAD], about 45 degrees) before the phone goes still.
+ *   accumulated rotation ([LIFT_ANGLE_RAD], about 25 degrees) before the phone goes still.
  *   Small bed/mattress wobble never reaches either.
  * - **Face down** = the phone is still (gyro quiet for [QUIET_NANOS]) while the accelerometer
  *   says the screen points down. A gyroscope measures rotation, not which way is down, so the
@@ -43,7 +43,10 @@ class OrientationSensorSource(
         var lastState = OrientationState.FACE_UP
         var lastGyroNanos = 0L
         var quietSinceNanos = 0L
-        var angleAcc = 0f
+        // Net rotation as a vector: back-and-forth wobble cancels out, a real tilt adds up.
+        var ax = 0f
+        var ay = 0f
+        var az = 0f
 
         fun emit(state: OrientationState) {
             if (state != lastState) {
@@ -68,15 +71,18 @@ class OrientationSensorSource(
                 val quietLongEnough = quietSinceNanos != 0L && now - quietSinceNanos >= QUIET_NANOS
 
                 if (lastState == OrientationState.FACE_DOWN) {
-                    angleAcc += speed * dt
-                    if (speed > LIFT_SPEED_RAD_S || angleAcc > LIFT_ANGLE_RAD) {
-                        angleAcc = 0f
+                    ax += x * dt
+                    ay += y * dt
+                    az += z * dt
+                    val angle = sqrt(ax * ax + ay * ay + az * az)
+                    if (speed > LIFT_SPEED_RAD_S || angle > LIFT_ANGLE_RAD) {
+                        ax = 0f; ay = 0f; az = 0f
                         emit(OrientationState.FACE_UP)
                     } else if (quietLongEnough) {
-                        angleAcc = 0f // settled again: tiny drifts never add up
+                        ax = 0f; ay = 0f; az = 0f // settled again: tiny drifts never add up
                     }
                 } else if (screenDown && quietLongEnough) {
-                    angleAcc = 0f
+                    ax = 0f; ay = 0f; az = 0f
                     emit(OrientationState.FACE_DOWN)
                 }
             }
@@ -106,9 +112,9 @@ class OrientationSensorSource(
         .flowOn(Dispatchers.Default)
 
     private companion object {
-        const val LIFT_SPEED_RAD_S = 1.5f   // a deliberate pick-up; mattress wobble is well below
-        const val LIFT_ANGLE_RAD = 0.8f     // ~45 degrees of accumulated rotation (slow lift)
-        const val QUIET_SPEED_RAD_S = 0.25f // below this the phone counts as still
+        const val LIFT_SPEED_RAD_S = 0.9f   // a deliberate pick-up speed
+        const val LIFT_ANGLE_RAD = 0.44f    // ~25 degrees of net rotation (slow lift)
+        const val QUIET_SPEED_RAD_S = 0.05f // below this (~3 deg/s) the phone counts as still; a slow lift is faster
         const val QUIET_NANOS = 500_000_000L
         const val SCREEN_DOWN_Z = -8.0f     // m/s^2; resting face down reads about -9.8
     }
