@@ -57,9 +57,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  *    clock keeps running whatever the orientation, so lifting the phone mid-test just lets it
  *    finish. Each pickup is still counted.
  *
- * [SessionResult.focusedSeconds] only ever counts face-down ticks — a pickup caught
- * mid-tick doesn't get credited for that partial second, and grace-period seconds are
- * never counted at all.
+ * [SessionResult.focusedSeconds] counts real (monotonic) time. The clock keeps running through
+ * a pickup and its grace period, so a lift undone in time costs nothing and never moves the
+ * end time; if the grace period expires, the session fails and nothing is logged.
  *
  * Zero Android dependencies — just needs a [Flow] of [OrientationState] — so it's
  * fully testable on the plain JVM.
@@ -269,9 +269,9 @@ class FocusTimerEngine(
                         return
                     }
                 } else {
-                    // A pickup mid-tick: the partial second isn't credited, and the next
-                    // iteration drops straight into the grace period below.
-                    elapsedMillis = elapsedSeconds * tickIntervalMillis
+                    // Pickup mid-tick: credit the partial second too, so jitter loses nothing.
+                    elapsedMillis += (clockMillis() - tickStarted).coerceAtLeast(0L)
+                    elapsedSeconds = elapsedMillis / tickIntervalMillis
                 }
             } else {
                 pickupCount += 1
@@ -283,7 +283,8 @@ class FocusTimerEngine(
                     return
                 }
 
-                val recovered = runGracePeriod(elapsedSeconds, targetSeconds)
+                val recovered = runGracePeriod(config, category)
+                if (mutablePhase.value is TimerPhase.Completed) return
                 if (!recovered) {
                     mutablePhase.value = TimerPhase.Failed(elapsedSeconds, targetSeconds)
                     return
@@ -356,13 +357,24 @@ class FocusTimerEngine(
      * @return `true` the moment the phone is flipped back face down (caller resumes the
      *   run), `false` if the countdown reaches zero while still face up.
      */
-    private suspend fun runGracePeriod(elapsedSeconds: Long, targetSeconds: Long?): Boolean {
+    private suspend fun runGracePeriod(config: SessionConfig, category: SessionCategory): Boolean {
+        val targetSeconds = config.targetSeconds
         var secondsLeft = gracePeriodSeconds
 
         while (secondsLeft > 0) {
             mutablePhase.value = TimerPhase.GracePeriod(elapsedSeconds, targetSeconds, secondsLeft, canFail = true)
 
+            val tickStarted = clockMillis()
             val recoveredMidTick = awaitOrientationChange(OrientationState.FACE_DOWN, tickIntervalMillis)
+            // The focus clock keeps running during the grace window (monotonic time).
+            elapsedMillis += (clockMillis() - tickStarted).coerceAtLeast(0L)
+            elapsedSeconds = elapsedMillis / tickIntervalMillis
+            if (targetSeconds != null && elapsedSeconds >= targetSeconds && !config.overtimeEnabled) {
+                elapsedSeconds = targetSeconds
+                elapsedMillis = targetSeconds * tickIntervalMillis
+                emitCompleted(targetSeconds, category)
+                return true
+            }
             if (recoveredMidTick) return true
             secondsLeft -= 1
         }
