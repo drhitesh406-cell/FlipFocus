@@ -121,6 +121,8 @@ class SessionRepository(private val database: AppDatabase) {
     suspend fun updateSessionCategory(id: Long, category: SessionCategory) = sessionDao.updateCategory(id, category.id)
 
     /** Same idea as [updateSessionCategory], for the optional notes field. */
+    suspend fun updateSessionFocus(id: Long, seconds: Long, pickups: Int) = sessionDao.updateFocusAndPickups(id, seconds, pickups)
+
     suspend fun updateSessionNotes(id: Long, notes: String) = sessionDao.updateNotes(id, notes)
 
     // ---- Backup support ----------------------------------------------------------------
